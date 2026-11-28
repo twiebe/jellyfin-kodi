@@ -1,4 +1,4 @@
-version: '1:2.2.0-14'
+version: '1:2.2.0-15'
 changelog: |-
   Fork of jellyfin-kodi 2.2.0 (twiebe)
   ------------------------------------
@@ -39,6 +39,7 @@ changelog: |-
   + A sync without changes writes next to nothing to the disk, sparing the flash memory of small devices: settings, library nodes and sync state are only saved when they change
   + The update sync skips unchanged music, as it does for movies and shows
   + An artist's discography no longer gains duplicate albums with every music sync; existing duplicates are removed
+  + A show or movie deleted on the server while the library syncs no longer ends the sync; it is removed from Kodi as well
 dependencies:
   py3:
     - addon: 'xbmc.python'
