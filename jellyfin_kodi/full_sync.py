@@ -13,6 +13,7 @@ from .database import Database, get_sync, save_sync, jellyfin_db
 from .helper import translate, settings, window, progress, dialog, LazyLogger, xmls
 from .helper.utils import get_screensaver, set_screensaver
 from .helper.exceptions import (
+    HTTPException,
     LibraryException,
     LibraryExitException,
     LibrarySyncLaterException,
@@ -347,8 +348,8 @@ class FullSync(object):
                         heading="%s: %s" % (translate("addon_name"), library["Name"]),
                         message=movie["Name"],
                     )
-                    obj.movie(movie)
-                    processed_ids.append(movie["Id"])
+                    if self.sync_item(obj, movie, obj.movie):
+                        processed_ids.append(movie["Id"])
 
         with self.video_database_locks() as (videodb, jellyfindb):
             obj = Movies(self.server, jellyfindb, videodb, self.direct_path, library)
@@ -356,6 +357,29 @@ class FullSync(object):
 
             if self.update_library:
                 self.movies_compare(library, obj, jellyfindb)
+
+    def sync_item(self, obj, item, sync):
+        """Sync one item with sync(item). An item deleted on the server
+        while the sync runs answers the requests for its details with a
+        404: it is removed from Kodi as well and the sync goes on.
+        Returns whether the item is still there.
+        """
+        try:
+            sync(item)
+        except HTTPException as error:
+            if error.status != 404:
+                raise
+
+            LOG.warning(
+                "%s [%s] was removed from the server during the sync",
+                item.get("Name"),
+                item["Id"],
+            )
+            obj.remove(item["Id"])
+
+            return False
+
+        return True
 
     def pages(self, library, item_type, changed_ids=None):
         """Yield the pages of a library sync with the index of their first
@@ -450,7 +474,9 @@ class FullSync(object):
                         message=message,
                     )
 
-                    if obj.tvshow(show) is not False:
+                    def sync_show(show):
+                        if obj.tvshow(show) is False:
+                            return
 
                         for episodes in server.get_episode_by_show(show["Id"]):
                             for episode in episodes["Items"]:
@@ -461,7 +487,9 @@ class FullSync(object):
                                         % (message, episode["Name"][:10]),
                                     )
                                     obj.episode(episode)
-                    processed_ids.append(show["Id"])
+
+                    if self.sync_item(obj, show, sync_show):
+                        processed_ids.append(show["Id"])
 
         with self.video_database_locks() as (videodb, jellyfindb):
             obj = TVShows(
