@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""The segments of the playing item as Home window properties for the skin,
+and skips that end at the end of the file."""
+
+from unittest.mock import Mock
+
+import pytest
+
+import jellyfin_kodi.player as player_module
+import jellyfin_kodi.segments as segments_module
+
+# A /MediaSegments/<id> answer of Jellyfin 10.10 with the Intro Skipper plugin
+RECORDED = {
+    "Items": [
+        {
+            "Id": "5c1b0e6f2a7d4b4e9a8f0d1c2b3a4e5f",
+            "ItemId": "9d1f25abc44793dca0ff882455d669cc",
+            "Type": "Recap",
+            "StartTicks": 0,
+            "EndTicks": 452500000,
+        },
+        {
+            "Id": "a0f4e2b1c9d84f7e8b6a5c4d3e2f1a0b",
+            "ItemId": "9d1f25abc44793dca0ff882455d669cc",
+            "Type": "Intro",
+            "StartTicks": 455000000,
+            "EndTicks": 1355000000,
+        },
+        {
+            "Id": "0b1a2c3d4e5f60718293a4b5c6d7e8f9",
+            "ItemId": "9d1f25abc44793dca0ff882455d669cc",
+            "Type": "Commercial",
+            "StartTicks": 9000000000,
+            "EndTicks": 9300000000,
+        },
+        {
+            "Id": "1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+            "ItemId": "9d1f25abc44793dca0ff882455d669cc",
+            "Type": "Commercial",
+            "StartTicks": 6000000000,
+            "EndTicks": 6300000000,
+        },
+        {
+            "Id": "f9e8d7c6b5a4938271605f4e3d2c1b0a",
+            "ItemId": "9d1f25abc44793dca0ff882455d669cc",
+            "Type": "Outro",
+            "StartTicks": 24580000000,
+            "EndTicks": 25200000000,
+        },
+    ],
+    "TotalRecordCount": 5,
+    "StartIndex": 0,
+}
+ITEM_ID = "9d1f25abc44793dca0ff882455d669cc"
+
+
+@pytest.fixture
+def home(monkeypatch):
+    """The Home window's properties, as the window helper sees them."""
+    properties = {}
+
+    def fake_window(key, value=None, clear=False, **kwargs):
+        if clear:
+            properties.pop(key, None)
+        elif value is not None:
+            properties[key] = value
+        else:
+            return properties.get(key, "")
+
+    monkeypatch.setattr(segments_module, "window", fake_window)
+    return properties
+
+
+@pytest.fixture
+def player():
+    return player_module.Player()
+
+
+def test_properties_of_a_recorded_answer(player):
+    segments = player._convert_media_segments(RECORDED)
+
+    assert segments_module.skin_properties(ITEM_ID, segments) == {
+        "jellyfin.segment.item": ITEM_ID,
+        "jellyfin.segment.recap.start": "0",
+        "jellyfin.segment.recap.end": "45.25",
+        "jellyfin.segment.intro.start": "45.5",
+        "jellyfin.segment.intro.end": "135.5",
+        # the first of two
+        "jellyfin.segment.commercial.start": "600",
+        "jellyfin.segment.commercial.end": "630",
+        "jellyfin.segment.outro.start": "2458",
+        "jellyfin.segment.outro.end": "2520",
+    }
+
+
+def test_properties_without_segments_name_the_item_only():
+    assert segments_module.skin_properties(ITEM_ID, None) == {
+        "jellyfin.segment.item": ITEM_ID
+    }
+
+
+def test_properties_skip_invalid_segments():
+    segments = {"a": {"Type": "Introduction", "Start": 20.0, "End": 10.0}}
+
+    assert segments_module.skin_properties(ITEM_ID, segments) == {
+        "jellyfin.segment.item": ITEM_ID
+    }
+
+
+def _server(answer):
+    server = Mock()
+    server.jellyfin.get_media_segments.return_value = answer
+    return server
+
+
+def _all_off(monkeypatch):
+    """Segments on, every kind set to off."""
+
+    def fake_settings(key, value=None):
+        if key == "mediaSegmentsEnabled.bool":
+            return True
+        return "0"
+
+    monkeypatch.setattr(player_module, "settings", fake_settings)
+
+
+def test_segments_load_with_every_kind_off(monkeypatch, home, player):
+    _all_off(monkeypatch)
+
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+
+    assert home["jellyfin.segment.item"] == ITEM_ID
+    assert home["jellyfin.segment.intro.end"] == "135.5"
+    assert home["jellyfin.segment.outro.start"] == "2458"
+
+
+def test_no_segments_load_when_segments_are_off(monkeypatch, home, player):
+    monkeypatch.setattr(player_module, "settings", lambda key, value=None: False)
+    server = _server(RECORDED)
+
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": server})
+
+    server.jellyfin.get_media_segments.assert_not_called()
+    assert home == {}
+
+
+def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, player):
+    _all_off(monkeypatch)
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+    seen = {}
+
+    def fetch(item_id):
+        seen.update(home)
+        return None
+
+    server = Mock()
+    server.jellyfin.get_media_segments.side_effect = fetch
+
+    player._fetch_skip_segments({"Id": "next", "Server": server})
+
+    assert seen == {}
+    assert home == {"jellyfin.segment.item": "next"}
+
+
+def test_stop_drops_the_properties(monkeypatch, home, player):
+    _all_off(monkeypatch)
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+    player.played = {}
+
+    player.stop_playback()
+
+    assert home == {}
+
+
+def test_skin_handles_segments_only_while_it_is_active(monkeypatch, home):
+    monkeypatch.setattr(segments_module.xbmc, "getSkinDir", lambda: "skin.nightcity")
+
+    assert not segments_module.skin_handles_segments()
+
+    home["jellyfin.segments.skin"] = "skin.nightcity"
+    assert segments_module.skin_handles_segments()
+
+    monkeypatch.setattr(segments_module.xbmc, "getSkinDir", lambda: "skin.estuary")
+    assert not segments_module.skin_handles_segments()
+
+
+def _button_player(monkeypatch, handles):
+    player = object.__new__(player_module.Player)
+    player._get_safe_seek_time = Mock(side_effect=lambda end: end)
+    player._show_skip_button = Mock()
+    monkeypatch.setattr(player_module, "skin_handles_segments", lambda: handles)
+    return player
+
+
+def test_no_skip_dialog_while_the_skin_shows_the_button(monkeypatch):
+    player = _button_player(monkeypatch, True)
+
+    player._handle_skip_segment("Introduction", 10.0, 90.0, 2)
+
+    player._show_skip_button.assert_not_called()
+
+
+def test_skip_dialog_for_other_skins(monkeypatch):
+    player = _button_player(monkeypatch, False)
+
+    player._handle_skip_segment("Introduction", 10.0, 90.0, 2)
+
+    player._show_skip_button.assert_called_once_with("Introduction", 10.0, 90.0)

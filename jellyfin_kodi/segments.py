@@ -2,7 +2,7 @@ import threading
 
 import xbmc
 
-from .helper import LazyLogger, settings
+from .helper import LazyLogger, settings, window
 
 LOG = LazyLogger(__name__)
 
@@ -13,6 +13,71 @@ SEGMENT_TYPES_MAP = {
     "Preview": "Preview",
     "Commercial": "Commercial",
 }
+
+
+# The segments of the playing item as Home window properties, for a skin that
+# shows its own skip buttons: jellyfin.segment.<kind>.start and .end in seconds,
+# the first segment of each kind, and jellyfin.segment.item, the item they
+# belong to. They are cleared when the item ends or the next one starts.
+SKIN_PROPERTY = "jellyfin.segment"
+SKIN_KINDS = {
+    "Introduction": "intro",
+    "Recap": "recap",
+    "Credits": "outro",
+    "Preview": "preview",
+    "Commercial": "commercial",
+}
+# A skin that shows the skip buttons itself sets this Home window property to
+# its add-on id; while that skin is active the add-on shows no skip dialog.
+SKIN_HANDLES = "jellyfin.segments.skin"
+
+
+def _seconds(value):
+    return "{:.3f}".format(value).rstrip("0").rstrip(".")
+
+
+def skin_properties(item_id, segments):
+    """The Home window properties for SEGMENTS (as _convert_media_segments
+    returns them) of ITEM_ID: the first segment of each kind."""
+    properties = {SKIN_PROPERTY + ".item": item_id}
+    first = {}
+
+    for segment in (segments or {}).values():
+        kind = SKIN_KINDS.get(segment.get("Type"))
+        start, end = segment.get("Start"), segment.get("End")
+
+        if kind is None or start is None or end is None or end <= start:
+            continue
+
+        if kind not in first or start < first[kind][0]:
+            first[kind] = (start, end)
+
+    for kind, (start, end) in first.items():
+        properties["%s.%s.start" % (SKIN_PROPERTY, kind)] = _seconds(start)
+        properties["%s.%s.end" % (SKIN_PROPERTY, kind)] = _seconds(end)
+
+    return properties
+
+
+def set_skin_properties(item_id, segments):
+    clear_skin_properties()
+
+    for key, value in skin_properties(item_id, segments).items():
+        window(key, value)
+
+
+def clear_skin_properties():
+    window(SKIN_PROPERTY + ".item", clear=True)
+
+    for kind in SKIN_KINDS.values():
+        window("%s.%s.start" % (SKIN_PROPERTY, kind), clear=True)
+        window("%s.%s.end" % (SKIN_PROPERTY, kind), clear=True)
+
+
+def skin_handles_segments():
+    """Whether the active skin shows the skip buttons itself."""
+    skin = window(SKIN_HANDLES)
+    return bool(skin) and skin == xbmc.getSkinDir()
 
 
 # The skip dialog is polled every tick, the segments are checked every second.

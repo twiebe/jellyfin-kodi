@@ -14,7 +14,13 @@ from .helper import LazyLogger
 from .helper.deletion import delete_item
 from .helper.exceptions import HTTPException
 from .helper.own_playback import note_own_playback
-from .segments import SegmentChecker, SEGMENT_TYPES_MAP
+from .segments import (
+    SegmentChecker,
+    SEGMENT_TYPES_MAP,
+    clear_skin_properties,
+    set_skin_properties,
+    skin_handles_segments,
+)
 
 #################################################################################################
 
@@ -500,6 +506,8 @@ class Player(xbmc.Player):
 
     def stop_playback(self):
         """Stop all playback. Check for external player for positionticks."""
+        clear_skin_properties()
+
         if not self.played:
             return
 
@@ -600,6 +608,7 @@ class Player(xbmc.Player):
         self.skip_prompted = set()
 
         self._reset_skip_dialog()
+        clear_skin_properties()
 
         segments = item["Server"].jellyfin.get_media_segments(item_id)
         if segments:
@@ -608,6 +617,9 @@ class Player(xbmc.Player):
         if segments:
             self.skip_segments[item_id] = segments
             LOG.info("Loaded media segments for %s: %s", item_id, list(segments.keys()))
+
+        # Also without segments: the skin sees that the item has none
+        set_skin_properties(item_id, segments)
 
     def _convert_media_segments(self, response):
         if not response or "Items" not in response:
@@ -774,6 +786,10 @@ class Player(xbmc.Player):
             )
 
         elif mode == 2:  # Show skip button
+            if skin_handles_segments():
+                LOG.debug("The skin shows the skip button for %s", segment_type)
+                return
+
             self._show_skip_button(segment_type, start, safe_end)
 
     def _show_skip_button(self, segment_type, start_time, end_time):
