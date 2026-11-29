@@ -78,10 +78,16 @@ def set_skin_properties(item_id, segments):
         "Segments for the skin: item %s, %s",
         item_id,
         sorted(
-            key[len(SKIN_PROPERTY) + 1 :] for key in properties if key.count(".") == 3
+            key[len(SKIN_PROPERTY) + 1 :] for key in properties if key.count(".") == 2
         ),
     )
     event("segments")
+
+
+def clear_own_skin_properties():
+    """Clear the properties if this add-on set them, not another one's."""
+    if window(SKIN_PROPERTY + ".provider") == PROVIDER:
+        clear_skin_properties()
 
 
 def clear_skin_properties():

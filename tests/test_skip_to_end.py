@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
-"""A skip that ends at the end of the file plays the next item or stops."""
+"""A skip that ends at the end of the file seeks just before the end and lets
+the file end there."""
 
 from unittest.mock import Mock
+
+import pytest
 
 import jellyfin_kodi.player as player_module
 
@@ -24,27 +27,21 @@ def _skipping_player(monkeypatch, position, size):
     return player
 
 
-def test_skip_to_the_end_plays_the_next_item(monkeypatch):
-    player = _skipping_player(monkeypatch, 0, 2)
+@pytest.mark.parametrize("position", [0, 1])
+def test_skip_to_the_end_lets_the_file_end(monkeypatch, position):
+    """Also on the last item: a stop or playnext would leave a resume point in
+    Kodi instead of watched, and other add-ons would see a stop."""
+    player = _skipping_player(monkeypatch, position, 2)
     cleared = Mock()
     monkeypatch.setattr(player_module, "clear_skin_properties", cleared)
 
     player._skip_to(2519.5, 2520.0)
 
-    player.playnext.assert_called_once_with()
-    player.seekTime.assert_not_called()
+    player.seekTime.assert_called_once_with(2520.5 - player_module.END_SEEK)
+    player.playnext.assert_not_called()
     player.stop.assert_not_called()
     # the skin hides the skip button at once, not when the next item starts
     cleared.assert_called_once_with()
-
-
-def test_skip_to_the_end_of_the_last_item_stops(monkeypatch):
-    player = _skipping_player(monkeypatch, 1, 2)
-
-    player._skip_to(2519.5, 2520.0)
-
-    player.stop.assert_called_once_with()
-    player.seekTime.assert_not_called()
 
 
 def test_skip_to_the_end_reports_the_item_watched(monkeypatch):
@@ -64,3 +61,22 @@ def test_skip_before_the_end_seeks(monkeypatch):
 
     player.seekTime.assert_called_once_with(135.5)
     player.playnext.assert_not_called()
+
+
+def test_no_progress_report_in_the_gap_after_a_skip_to_the_end(monkeypatch):
+    """The progress report must not take the credits start for the position."""
+    player = _skipping_player(monkeypatch, 1, 2)
+    item = player.played["episode"]
+    item.update({"Paused": False, "CurrentPosition": 2400})
+    player.is_playing_file = Mock(return_value=True)
+    player.get_file_info = Mock(return_value=item)
+    player._skip_to(2519.5, 2520.0)
+    server = Mock()
+    item["Server"] = server
+    player.getTime = Mock(return_value=2460.0)
+    monkeypatch.setattr(player_module, "JSONRPC", Mock())
+
+    player.report_playback()
+
+    assert item["LastKnownPosition"] == 2520.5
+    server.jellyfin.session_progress.assert_not_called()

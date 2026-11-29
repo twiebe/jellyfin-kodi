@@ -17,6 +17,7 @@ from .helper.own_playback import note_own_playback
 from .segments import (
     SegmentChecker,
     SEGMENT_TYPES_MAP,
+    clear_own_skin_properties,
     clear_skin_properties,
     set_skin_properties,
     skin_handles_segments,
@@ -26,9 +27,12 @@ from .segments import (
 
 LOG = LazyLogger(__name__)
 
-# A skip that ends this close to the end of the file plays the next item or
-# stops, as the end of the file would, instead of seeking into its last second.
+# A skip that ends this close to the end of the file seeks to END_SEEK before
+# the end and lets the file end there, so Kodi counts it as played to the end
+# (watched, the next item of the playlist, the end event for other add-ons):
+# a seek into the last second would end the file while the seek still runs.
 END_MARGIN = 5.0
+END_SEEK = 3.0
 
 #################################################################################################
 
@@ -162,12 +166,12 @@ class Player(xbmc.Player):
             LOG.warning("Failed to report session playing: %s", e)
         window("jellyfin.skip.%s.bool" % item["Id"], True)
 
-        # The segment checker shows the skip dialog, starting with its first check
-        if settings("mediaSegmentsEnabled.bool"):
-            try:
-                self._fetch_skip_segments(item)
-            except Exception as error:
-                LOG.warning("Failed to load media segments: %s", error)
+        # The segment checker shows the skip dialog, starting with its first check;
+        # a skin hears of the segments also with them switched off
+        try:
+            self._fetch_skip_segments(item)
+        except Exception as error:
+            LOG.warning("Failed to load media segments: %s", error)
 
         if self.is_playing_file(current_file):
             self._reset_segment_checker(restart=True)
@@ -481,6 +485,10 @@ class Player(xbmc.Player):
         item["Volume"] = result.get("volume")
         item["Muted"] = result.get("muted")
         item["CurrentPosition"] = int(self.getTime())
+        # Skipped to the end: the position in the gap is not what was played
+        if item.get("SkippedToEnd"):
+            return
+
         item["LastKnownPosition"] = item["CurrentPosition"]
         self.detect_audio_subs(item)
 
@@ -515,7 +523,8 @@ class Player(xbmc.Player):
 
     def stop_playback(self):
         """Stop all playback. Check for external player for positionticks."""
-        clear_skin_properties()
+        # Only this add-on's: JellyCon or PlexKodiConnect may have set them
+        clear_own_skin_properties()
 
         if not self.played:
             return
@@ -609,26 +618,31 @@ class Player(xbmc.Player):
         window("jellyfin_playing_id", clear=True)
 
     def _fetch_skip_segments(self, item):
-        if not settings("mediaSegmentsEnabled.bool"):
-            return
-
         item_id = item["Id"]
-        self.skip_segments.pop(item_id, None)
-        self.skip_prompted = set()
-
-        self._reset_skip_dialog()
+        segments = None
         clear_skin_properties()
 
-        segments = item["Server"].jellyfin.get_media_segments(item_id)
-        if segments:
-            segments = self._convert_media_segments(segments)
+        try:
+            if not settings("mediaSegmentsEnabled.bool"):
+                return
 
-        if segments:
-            self.skip_segments[item_id] = segments
-            LOG.info("Loaded media segments for %s: %s", item_id, list(segments.keys()))
+            self.skip_segments.pop(item_id, None)
+            self.skip_prompted = set()
+            self._reset_skip_dialog()
 
-        # Also without segments: the skin sees that the item has none
-        set_skin_properties(item_id, segments)
+            response = item["Server"].jellyfin.get_media_segments(item_id)
+            converted = self._convert_media_segments(response) if response else None
+
+            if converted:
+                self.skip_segments[item_id] = converted
+                LOG.info(
+                    "Loaded media segments for %s: %s", item_id, list(converted.keys())
+                )
+                segments = converted
+        finally:
+            # Always, also without segments, switched off or failed: the skin
+            # sees that the item has none
+            set_skin_properties(item_id, segments)
 
     def _convert_media_segments(self, response):
         if not response or "Items" not in response:
@@ -804,8 +818,8 @@ class Player(xbmc.Player):
 
     def _skip_to(self, seek_time, end):
         """Seek to SEEK_TIME, the end of a segment that ends at END. A segment
-        that runs to the end of the file plays the next item or stops instead:
-        a seek into the last second ends the file while the seek still runs.
+        that runs to the end of the file seeks to END_SEEK before the end
+        instead and lets the file end by itself (END_MARGIN).
         """
         runtime = self._get_runtime_for_seek()
 
@@ -822,18 +836,15 @@ class Player(xbmc.Player):
 
         if self.is_playing_file(current_file):
             item = self.get_file_info(current_file)
-            # Reported as watched to the end, as the end of the file would
+            # Reported as watched to the end, as the end of the file will be
             item["SkippedToEnd"] = True
             item["LastKnownPosition"] = runtime
 
-        playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
-
-        if 0 <= playlist.getposition() < playlist.size() - 1:
-            LOG.info("Skipped to the next item")
-            self.playnext()
-        else:
-            LOG.info("Skipped to the end")
-            self.stop()
+        # Not stop() or playnext(): Kodi would keep a resume point instead of
+        # counting the file watched, and other add-ons would see a stop
+        seek_time = max(runtime - END_SEEK, 0)
+        self.seekTime(seek_time)
+        LOG.info("Skipped to %.1f, the file ends there", seek_time)
 
     def _show_skip_button(self, segment_type, start_time, end_time):
         duration = end_time - start_time

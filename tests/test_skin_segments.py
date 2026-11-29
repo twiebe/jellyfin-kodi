@@ -138,14 +138,42 @@ def test_segments_load_with_every_kind_off(monkeypatch, home, player):
     assert home["segments.outro.start"] == "2458"
 
 
-def test_no_segments_load_when_segments_are_off(monkeypatch, home, player):
+def test_segments_off_still_tell_the_skin(monkeypatch, home, player):
+    """The skin hears of every item, also with segments switched off."""
     monkeypatch.setattr(player_module, "settings", lambda key, value=None: False)
+    sent = []
+    monkeypatch.setattr(
+        segments_module, "event", lambda method, *a, **k: sent.append(method)
+    )
     server = _server(RECORDED)
 
     player._fetch_skip_segments({"Id": ITEM_ID, "Server": server})
 
     server.jellyfin.get_media_segments.assert_not_called()
-    assert home == {}
+    assert home == {
+        "segments.provider": "plugin.video.jellyfin",
+        "segments.item": ITEM_ID,
+    }
+    assert sent == ["segments"]
+
+
+def test_a_failed_fetch_still_tells_the_skin(monkeypatch, home, player):
+    _all_off(monkeypatch)
+    sent = []
+    monkeypatch.setattr(
+        segments_module, "event", lambda method, *a, **k: sent.append(method)
+    )
+    server = Mock()
+    server.jellyfin.get_media_segments.side_effect = RuntimeError("offline")
+
+    with pytest.raises(RuntimeError):
+        player._fetch_skip_segments({"Id": ITEM_ID, "Server": server})
+
+    assert home == {
+        "segments.provider": "plugin.video.jellyfin",
+        "segments.item": ITEM_ID,
+    }
+    assert sent == ["segments"]
 
 
 def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, player):
@@ -177,6 +205,32 @@ def test_stop_drops_the_properties(monkeypatch, home, player):
     player.stop_playback()
 
     assert home == {}
+
+
+def test_stop_leaves_another_add_on_s_properties(home, player):
+    """JellyCon or PlexKodiConnect set them for their own playback."""
+    home.update(
+        {"segments.provider": "plugin.video.jellycon", "segments.outro.start": "525"}
+    )
+    player.played = {}
+
+    player.stop_playback()
+
+    assert home == {
+        "segments.provider": "plugin.video.jellycon",
+        "segments.outro.start": "525",
+    }
+
+
+def test_the_log_names_the_kinds(monkeypatch, home):
+    logged = []
+    monkeypatch.setattr(segments_module.LOG, "info", lambda *args: logged.append(args))
+
+    segments_module.set_skin_properties(
+        ITEM_ID, {"a": {"Type": "Credits", "Start": 1.0, "End": 2.0}}
+    )
+
+    assert logged[-1][-1] == ["outro.end", "outro.start"]
 
 
 def test_skin_handles_segments_only_while_it_is_active(monkeypatch, home):
