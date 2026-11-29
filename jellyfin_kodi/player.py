@@ -14,11 +14,25 @@ from .helper import LazyLogger
 from .helper.deletion import delete_item
 from .helper.exceptions import HTTPException
 from .helper.own_playback import note_own_playback
-from .segments import SegmentChecker, SEGMENT_TYPES_MAP
+from .segments import (
+    SegmentChecker,
+    SEGMENT_TYPES_MAP,
+    clear_own_skin_properties,
+    clear_skin_properties,
+    set_skin_properties,
+    skin_handles_segments,
+)
 
 #################################################################################################
 
 LOG = LazyLogger(__name__)
+
+# A skip that ends this close to the end of the file seeks to END_SEEK before
+# the end and lets the file end there, so Kodi counts it as played to the end
+# (watched, the next item of the playlist, the end event for other add-ons):
+# a seek into the last second would end the file while the seek still runs.
+END_MARGIN = 5.0
+END_SEEK = 3.0
 
 #################################################################################################
 
@@ -31,6 +45,7 @@ class Player(xbmc.Player):
     skip_prompted = set()
     skip_dialog = None
     _skip_start_time = 0.0
+    _skip_segment_end = 0.0
     segment_checker = None
     on_play_handled = 0
     playback_generation = 0
@@ -151,12 +166,12 @@ class Player(xbmc.Player):
             LOG.warning("Failed to report session playing: %s", e)
         window("jellyfin.skip.%s.bool" % item["Id"], True)
 
-        # The segment checker shows the skip dialog, starting with its first check
-        if settings("mediaSegmentsEnabled.bool"):
-            try:
-                self._fetch_skip_segments(item)
-            except Exception as error:
-                LOG.warning("Failed to load media segments: %s", error)
+        # The segment checker shows the skip dialog, starting with its first check;
+        # a skin hears of the segments also with them switched off
+        try:
+            self._fetch_skip_segments(item)
+        except Exception as error:
+            LOG.warning("Failed to load media segments: %s", error)
 
         if self.is_playing_file(current_file):
             self._reset_segment_checker(restart=True)
@@ -413,7 +428,11 @@ class Player(xbmc.Player):
         except RuntimeError:
             return
 
-        self.get_file_info(current_file)["LastKnownPosition"] = position
+        item = self.get_file_info(current_file)
+
+        # Skipped to the end: the player may play on until the next item opens
+        if not item.get("SkippedToEnd"):
+            item["LastKnownPosition"] = position
 
     def report_playback(self, report=True):
         """Report playback progress to jellyfin server.
@@ -466,6 +485,10 @@ class Player(xbmc.Player):
         item["Volume"] = result.get("volume")
         item["Muted"] = result.get("muted")
         item["CurrentPosition"] = int(self.getTime())
+        # Skipped to the end: the position in the gap is not what was played
+        if item.get("SkippedToEnd"):
+            return
+
         item["LastKnownPosition"] = item["CurrentPosition"]
         self.detect_audio_subs(item)
 
@@ -500,6 +523,9 @@ class Player(xbmc.Player):
 
     def stop_playback(self):
         """Stop all playback. Check for external player for positionticks."""
+        # Only this add-on's: JellyCon or PlexKodiConnect may have set them
+        clear_own_skin_properties()
+
         if not self.played:
             return
 
@@ -592,22 +618,37 @@ class Player(xbmc.Player):
         window("jellyfin_playing_id", clear=True)
 
     def _fetch_skip_segments(self, item):
-        if not settings("mediaSegmentsEnabled.bool"):
-            return
-
         item_id = item["Id"]
-        self.skip_segments.pop(item_id, None)
-        self.skip_prompted = set()
+        segments = None
+        clear_skin_properties()
 
-        self._reset_skip_dialog()
+        try:
+            if not settings("mediaSegmentsEnabled.bool"):
+                return
 
-        segments = item["Server"].jellyfin.get_media_segments(item_id)
-        if segments:
-            segments = self._convert_media_segments(segments)
+            self.skip_segments.pop(item_id, None)
+            self.skip_prompted = set()
+            self._reset_skip_dialog()
 
-        if segments:
-            self.skip_segments[item_id] = segments
-            LOG.info("Loaded media segments for %s: %s", item_id, list(segments.keys()))
+            response = item["Server"].jellyfin.get_media_segments(item_id)
+            converted = self._convert_media_segments(response) if response else None
+
+            if converted:
+                self.skip_segments[item_id] = converted
+                LOG.info(
+                    "Loaded media segments for %s: %s", item_id, list(converted.keys())
+                )
+                # The skin gets only the kinds set to a button: none for off,
+                # and none that flashes up before the add-on skips it itself
+                segments = {
+                    key: segment
+                    for key, segment in converted.items()
+                    if self._get_segment_skip_mode(segment.get("Type")) == 2
+                }
+        finally:
+            # Always, also without segments, switched off or failed: the skin
+            # sees that the item has none
+            set_skin_properties(item_id, segments)
 
     def _convert_media_segments(self, response):
         if not response or "Items" not in response:
@@ -761,8 +802,8 @@ class Player(xbmc.Player):
         )
 
         if mode == 1:  # Auto skip
-            self.seekTime(safe_end)
-            LOG.info("Auto-skipped %s to %.1f", segment_type, safe_end)
+            self._skip_to(safe_end, end)
+            LOG.info("Auto-skipped %s", segment_type)
             # Show notification
             message = "Skipped %s" % segment_type
             dialog(
@@ -774,7 +815,42 @@ class Player(xbmc.Player):
             )
 
         elif mode == 2:  # Show skip button
+            if skin_handles_segments():
+                LOG.debug("The skin shows the skip button for %s", segment_type)
+                return
+
             self._show_skip_button(segment_type, start, safe_end)
+            self._skip_segment_end = end
+
+    def _skip_to(self, seek_time, end):
+        """Seek to SEEK_TIME, the end of a segment that ends at END. A segment
+        that runs to the end of the file seeks to END_SEEK before the end
+        instead and lets the file end by itself (END_MARGIN).
+        """
+        runtime = self._get_runtime_for_seek()
+
+        if runtime > 0 and end >= runtime - END_MARGIN:
+            self._skip_to_end(runtime)
+        else:
+            self.seekTime(seek_time)
+            LOG.info("Skipped to %.1f", seek_time)
+
+    def _skip_to_end(self, runtime):
+        # The next item opens a while later: no skip button of this one meanwhile
+        clear_skin_properties()
+        current_file = self.get_playing_file()
+
+        if self.is_playing_file(current_file):
+            item = self.get_file_info(current_file)
+            # Reported as watched to the end, as the end of the file will be
+            item["SkippedToEnd"] = True
+            item["LastKnownPosition"] = runtime
+
+        # Not stop() or playnext(): Kodi would keep a resume point instead of
+        # counting the file watched, and other add-ons would see a stop
+        seek_time = max(runtime - END_SEEK, 0)
+        self.seekTime(seek_time)
+        LOG.info("Skipped to %.1f, the file ends there", seek_time)
 
     def _show_skip_button(self, segment_type, start_time, end_time):
         duration = end_time - start_time
@@ -817,8 +893,8 @@ class Player(xbmc.Player):
             return
 
         if skip_dialog.is_skip():
-            self.seekTime(self._skip_end_time)
-            LOG.info("User skipped to %.1f", self._skip_end_time)
+            LOG.info("User skipped the segment")
+            self._skip_to(self._skip_end_time, self._skip_segment_end)
 
         elif skip_dialog.is_cancel():
             LOG.debug("User cancelled skip dialog")
