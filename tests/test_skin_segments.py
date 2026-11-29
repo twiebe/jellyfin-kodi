@@ -117,25 +117,54 @@ def _server(answer):
     return server
 
 
-def _all_off(monkeypatch):
-    """Segments on, every kind set to off."""
+def _modes(monkeypatch, mode="2", **modes):
+    """Segments on, every kind set to MODE (0 off, 1 auto skip, 2 button)
+    unless MODES names its own, e.g. skipCreditsMode="1"."""
 
     def fake_settings(key, value=None):
         if key == "mediaSegmentsEnabled.bool":
             return True
-        return "0"
+        return modes.get(key, mode)
 
     monkeypatch.setattr(player_module, "settings", fake_settings)
 
 
-def test_segments_load_with_every_kind_off(monkeypatch, home, player):
-    _all_off(monkeypatch)
+def _all_off(monkeypatch):
+    _modes(monkeypatch, "0")
+
+
+def test_segments_load_with_buttons(monkeypatch, home, player):
+    _modes(monkeypatch)
 
     player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
 
     assert home["segments.item"] == ITEM_ID
     assert home["segments.intro.end"] == "135.5"
     assert home["segments.outro.start"] == "2458"
+
+
+def test_only_kinds_with_a_button_go_to_the_skin(monkeypatch, home, player):
+    """Off: no button. Auto skip: the add-on skips itself, a button would flash up."""
+    _modes(monkeypatch, skipIntroductionMode="0", skipCreditsMode="1")
+
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+
+    assert "segments.intro.start" not in home and "segments.outro.start" not in home
+    assert home["segments.recap.end"] == "45.25"
+    assert home["segments.commercial.start"] == "600"
+    # auto skip still knows the credits
+    assert any(s["Type"] == "Credits" for s in player.skip_segments[ITEM_ID].values())
+
+
+def test_every_kind_off_tells_the_skin_of_none(monkeypatch, home, player):
+    _all_off(monkeypatch)
+
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+
+    assert home == {
+        "segments.provider": "plugin.video.jellyfin",
+        "segments.item": ITEM_ID,
+    }
 
 
 def test_segments_off_still_tell_the_skin(monkeypatch, home, player):
@@ -158,7 +187,7 @@ def test_segments_off_still_tell_the_skin(monkeypatch, home, player):
 
 
 def test_a_failed_fetch_still_tells_the_skin(monkeypatch, home, player):
-    _all_off(monkeypatch)
+    _modes(monkeypatch)
     sent = []
     monkeypatch.setattr(
         segments_module, "event", lambda method, *a, **k: sent.append(method)
@@ -177,7 +206,7 @@ def test_a_failed_fetch_still_tells_the_skin(monkeypatch, home, player):
 
 
 def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, player):
-    _all_off(monkeypatch)
+    _modes(monkeypatch)
     player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
     seen = {}
 
@@ -198,7 +227,7 @@ def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, 
 
 
 def test_stop_drops_the_properties(monkeypatch, home, player):
-    _all_off(monkeypatch)
+    _modes(monkeypatch)
     player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
     player.played = {}
 

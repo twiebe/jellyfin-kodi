@@ -638,7 +638,13 @@ class Player(xbmc.Player):
                 LOG.info(
                     "Loaded media segments for %s: %s", item_id, list(converted.keys())
                 )
-                segments = converted
+                # The skin gets only the kinds set to a button: none for off,
+                # and none that flashes up before the add-on skips it itself
+                segments = {
+                    key: segment
+                    for key, segment in converted.items()
+                    if self._get_segment_skip_mode(segment.get("Type")) == 2
+                }
         finally:
             # Always, also without segments, switched off or failed: the skin
             # sees that the item has none
