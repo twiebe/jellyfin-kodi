@@ -390,12 +390,26 @@ class API(object):
     def item_played(self, item_id, watched):
         return self.users("/PlayedItems/%s" % item_id, "POST" if watched else "DELETE")
 
-    def item_resume(self, item_id, ticks):
-        return self.users(
-            "/Items/%s/UserData" % item_id,
-            "POST",
-            json={"PlaybackPositionTicks": ticks},
-        )
+    def reset_resume(self, item_id, played):
+        """Remove the resume point of ITEM_ID, PLAYED as the server has it. The user data route
+        answers 403 to a user without "EnableUserPreferenceAccess" and is missing before 10.9:
+        then mark it played again (the server removes the resume point, the play count stays)
+        or unplayed. Returns the request that did it."""
+        try:
+            self._post(
+                "UserItems/%s/UserData" % item_id, json={"PlaybackPositionTicks": 0}
+            )
+            return "POST UserItems/%s/UserData" % item_id
+        except HTTPException as error:
+            if error.status not in (403, 404, 405):
+                raise
+            LOG.info(
+                " [ update/resume ] POST UserItems/%s/UserData: %s, by PlayedItems instead",
+                item_id,
+                error.status,
+            )
+        self.item_played(item_id, played)
+        return "%s PlayedItems/%s" % ("POST" if played else "DELETE", item_id)
 
     def get_sync_queue(self, date, filters=None):
         return self._get(

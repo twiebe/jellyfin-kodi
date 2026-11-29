@@ -14,6 +14,7 @@ import xbmcaddon
 import xbmcvfs
 
 from ..helper import translate, playutils, api, window, settings, dialog
+from ..helper.exceptions import HTTPException
 from ..helper.own_playback import played_lately
 from ..helper.utils import JSONRPC
 from ..dialogs import resume
@@ -938,22 +939,46 @@ def on_resume_update(kodi_id, media, server):
     from .. import database
 
     item = database.get_item(kodi_id, media)
-    if not item or played_lately(item[0]):
+    if not item:
+        LOG.info(" [ update/resume ] %s %s: not a Jellyfin item", media, kodi_id)
         return
 
-    if kodi_resume(kodi_id, media) != 0:
+    if played_lately(item[0]):
+        LOG.info(
+            " [ update/resume ] %s %s: played just now, left to the report",
+            media,
+            kodi_id,
+        )
         return
 
-    ticks = (server.jellyfin.get_item(item[0]).get("UserData") or {}).get(
-        "PlaybackPositionTicks"
-    )
-    if not ticks:
+    seconds = kodi_resume(kodi_id, media)
+    if seconds != 0:
+        LOG.info(
+            " [ update/resume ] %s %s: Kodi's resume point %s", media, kodi_id, seconds
+        )
+        return
+
+    user_data = server.jellyfin.get_item(item[0]).get("UserData") or {}
+    if not user_data.get("PlaybackPositionTicks"):
+        LOG.info(
+            " [ update/resume ] %s %s: no resume point on the server", media, kodi_id
+        )
+        return
+
+    try:
+        request = server.jellyfin.reset_resume(item[0], user_data.get("Played", False))
+    except HTTPException as error:
+        LOG.error(
+            " [ update/resume ] %s %s: the server refused the reset: %s",
+            media,
+            kodi_id,
+            error.status,
+        )
         return
 
     LOG.info(
-        " [ update/resume ] kodi_id: %s media: %s, reset on the server", kodi_id, media
+        " [ update/resume ] %s %s: reset on the server, %s ok", media, kodi_id, request
     )
-    server.jellyfin.item_resume(item[0], 0)
 
 
 def on_play(data, server):
