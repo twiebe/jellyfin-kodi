@@ -22,6 +22,14 @@ LOG = LazyLogger(__name__)
 ##################################################################################################
 
 
+def people_with_artists(people, artists):
+    """PEOPLE of a music video with its ARTISTS added as people of type Artist."""
+    artists = artists or []
+    for artist in artists:
+        artist["Type"] = "Artist"
+    return (people or []) + artists
+
+
 class MusicVideos(KodiDb):
 
     def __init__(self, server, jellyfindb, videodb, direct_path, library=None):
@@ -131,10 +139,7 @@ class MusicVideos(KodiDb):
         if obj["Premiere"]:
             obj["Premiere"] = str(obj["Premiere"]).split(".")[0].replace("T", " ")
 
-        for artist in obj["ArtistItems"]:
-            artist["Type"] = "Artist"
-
-        obj["People"] = obj["People"] or [] + obj["ArtistItems"]
+        obj["People"] = people_with_artists(obj["People"], obj["ArtistItems"])
         obj["People"] = API.get_people_artwork(obj["People"])
 
         if obj["Index"] is None and obj["SortTitle"] is not None:
