@@ -26,6 +26,10 @@ from .segments import (
 
 LOG = LazyLogger(__name__)
 
+# A skip that ends this close to the end of the file plays the next item or
+# stops, as the end of the file would, instead of seeking into its last second.
+END_MARGIN = 5.0
+
 #################################################################################################
 
 
@@ -37,6 +41,7 @@ class Player(xbmc.Player):
     skip_prompted = set()
     skip_dialog = None
     _skip_start_time = 0.0
+    _skip_segment_end = 0.0
     segment_checker = None
     on_play_handled = 0
     playback_generation = 0
@@ -419,7 +424,11 @@ class Player(xbmc.Player):
         except RuntimeError:
             return
 
-        self.get_file_info(current_file)["LastKnownPosition"] = position
+        item = self.get_file_info(current_file)
+
+        # Skipped to the end: the player may play on until the next item opens
+        if not item.get("SkippedToEnd"):
+            item["LastKnownPosition"] = position
 
     def report_playback(self, report=True):
         """Report playback progress to jellyfin server.
@@ -773,8 +782,8 @@ class Player(xbmc.Player):
         )
 
         if mode == 1:  # Auto skip
-            self.seekTime(safe_end)
-            LOG.info("Auto-skipped %s to %.1f", segment_type, safe_end)
+            self._skip_to(safe_end, end)
+            LOG.info("Auto-skipped %s", segment_type)
             # Show notification
             message = "Skipped %s" % segment_type
             dialog(
@@ -791,6 +800,38 @@ class Player(xbmc.Player):
                 return
 
             self._show_skip_button(segment_type, start, safe_end)
+            self._skip_segment_end = end
+
+    def _skip_to(self, seek_time, end):
+        """Seek to SEEK_TIME, the end of a segment that ends at END. A segment
+        that runs to the end of the file plays the next item or stops instead:
+        a seek into the last second ends the file while the seek still runs.
+        """
+        runtime = self._get_runtime_for_seek()
+
+        if runtime > 0 and end >= runtime - END_MARGIN:
+            self._skip_to_end(runtime)
+        else:
+            self.seekTime(seek_time)
+            LOG.info("Skipped to %.1f", seek_time)
+
+    def _skip_to_end(self, runtime):
+        current_file = self.get_playing_file()
+
+        if self.is_playing_file(current_file):
+            item = self.get_file_info(current_file)
+            # Reported as watched to the end, as the end of the file would
+            item["SkippedToEnd"] = True
+            item["LastKnownPosition"] = runtime
+
+        playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
+
+        if 0 <= playlist.getposition() < playlist.size() - 1:
+            LOG.info("Skipped to the next item")
+            self.playnext()
+        else:
+            LOG.info("Skipped to the end")
+            self.stop()
 
     def _show_skip_button(self, segment_type, start_time, end_time):
         duration = end_time - start_time
@@ -833,8 +874,8 @@ class Player(xbmc.Player):
             return
 
         if skip_dialog.is_skip():
-            self.seekTime(self._skip_end_time)
-            LOG.info("User skipped to %.1f", self._skip_end_time)
+            LOG.info("User skipped the segment")
+            self._skip_to(self._skip_end_time, self._skip_segment_end)
 
         elif skip_dialog.is_cancel():
             LOG.debug("User cancelled skip dialog")
