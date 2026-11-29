@@ -40,10 +40,10 @@ changelog: |-
   + The update sync skips unchanged music, as it does for movies and shows
   + An artist's discography no longer gains duplicate albums with every music sync; existing duplicates are removed
   + A show or movie deleted on the server while the library syncs no longer ends the sync; it is removed from Kodi as well
-  + A skin can show the skip buttons and the next episode prompt itself: the media segments of the playing item are published for it (segments.* Home properties, see Nightcity's docs/segments.md), and the add-on's own skip dialog stays away while the skin claims them; only kinds set to a button are published
-  + Skipping the credits seeks to the end and lets the file end, so Kodi counts it watched instead of keeping a resume point
-  + "Reset resume position" in Kodi resets the position on the server too; for users without preference access by marking it played or unplayed instead
-  + Music videos keep their artists when they also list other people
+  + Let your skin do the skipping: a skin that supports it (Nightcity 0.4.112) shows its own skip buttons and next episode prompt from Jellyfin's media segments, in its own look, and the add-on's dialog steps aside; only kinds set to a button are handed over
+  + Skipped credits still count: skipping to the end lets the episode finish, so Kodi marks it watched instead of keeping a resume point at the credits
+  + Start over on every device: "Reset resume position" in Kodi clears the position on the server too, also for users without preference access
+  + Music videos keep their artists, also when other people are credited
 dependencies:
   py3:
     - addon: 'xbmc.python'
