@@ -52,8 +52,6 @@ RECORDED = {
     "StartIndex": 0,
 }
 ITEM_ID = "9d1f25abc44793dca0ff882455d669cc"
-# what getPlayingFile() names for an add-on path: the stream, not the plugin path
-PLAYING = "http://jellyfin:8096/Videos/%s/stream?static=true" % ITEM_ID
 
 
 @pytest.fixture
@@ -82,9 +80,8 @@ def player():
 def test_properties_of_a_recorded_answer(player):
     segments = player._convert_media_segments(RECORDED)
 
-    assert segments_module.skin_properties(ITEM_ID, segments, PLAYING) == {
+    assert segments_module.skin_properties(ITEM_ID, segments) == {
         "jellyfin.segment.item": ITEM_ID,
-        "jellyfin.segment.playing": PLAYING,
         "jellyfin.segment.recap.start": "0",
         "jellyfin.segment.recap.end": "45.25",
         "jellyfin.segment.intro.start": "45.5",
@@ -100,7 +97,6 @@ def test_properties_of_a_recorded_answer(player):
 def test_properties_without_segments_name_the_item_only():
     assert segments_module.skin_properties(ITEM_ID, None) == {
         "jellyfin.segment.item": ITEM_ID,
-        "jellyfin.segment.playing": "",
     }
 
 
@@ -109,7 +105,6 @@ def test_properties_skip_invalid_segments():
 
     assert segments_module.skin_properties(ITEM_ID, segments) == {
         "jellyfin.segment.item": ITEM_ID,
-        "jellyfin.segment.playing": "",
     }
 
 
@@ -133,12 +128,9 @@ def _all_off(monkeypatch):
 def test_segments_load_with_every_kind_off(monkeypatch, home, player):
     _all_off(monkeypatch)
 
-    player._fetch_skip_segments(
-        {"Id": ITEM_ID, "File": PLAYING, "Server": _server(RECORDED)}
-    )
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
 
     assert home["jellyfin.segment.item"] == ITEM_ID
-    assert home["jellyfin.segment.playing"] == PLAYING
     assert home["jellyfin.segment.intro.end"] == "135.5"
     assert home["jellyfin.segment.outro.start"] == "2458"
 
@@ -155,9 +147,7 @@ def test_no_segments_load_when_segments_are_off(monkeypatch, home, player):
 
 def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, player):
     _all_off(monkeypatch)
-    player._fetch_skip_segments(
-        {"Id": ITEM_ID, "File": PLAYING, "Server": _server(RECORDED)}
-    )
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
     seen = {}
 
     def fetch(item_id):
@@ -167,20 +157,17 @@ def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, 
     server = Mock()
     server.jellyfin.get_media_segments.side_effect = fetch
 
-    player._fetch_skip_segments({"Id": "next", "File": PLAYING, "Server": server})
+    player._fetch_skip_segments({"Id": "next", "Server": server})
 
     assert seen == {}
     assert home == {
         "jellyfin.segment.item": "next",
-        "jellyfin.segment.playing": PLAYING,
     }
 
 
 def test_stop_drops_the_properties(monkeypatch, home, player):
     _all_off(monkeypatch)
-    player._fetch_skip_segments(
-        {"Id": ITEM_ID, "File": PLAYING, "Server": _server(RECORDED)}
-    )
+    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
     player.played = {}
 
     player.stop_playback()
@@ -230,7 +217,7 @@ def test_the_skin_hears_when_the_segments_are_set(monkeypatch, home):
         segments_module, "event", lambda method, *a, **k: sent.append(method)
     )
 
-    segments_module.set_skin_properties(ITEM_ID, None, PLAYING)
+    segments_module.set_skin_properties(ITEM_ID, None)
 
     assert sent == ["segments"]
-    assert home["jellyfin.segment.playing"] == PLAYING
+    assert home["jellyfin.segment.item"] == ITEM_ID
