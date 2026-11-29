@@ -6,6 +6,7 @@ import threading
 import sys
 import json
 from datetime import timedelta
+from time import monotonic, sleep
 
 import xbmc
 import xbmcgui
@@ -926,6 +927,16 @@ def kodi_resume(kodi_id, media):
     return details["resume"]["position"] if details else None
 
 
+# Kodi announces a reset of a season or a show per episode before it commits the transaction,
+# so the resets are collected until no announcement came for RESUME_QUIET seconds (at most
+# RESUME_WAIT) and Kodi's resume points are read after that, off the monitor's callback.
+RESUME_QUIET = 1.0
+RESUME_WAIT = 10.0
+_resume_lock = threading.Lock()
+_resume_pending = {}
+_resume_state = {"last": 0.0, "worker": None}
+
+
 def on_resume_update(kodi_id, media, server):
     """Kodi announces any change of an item without a play count: a removed resume point, its
     own resume point after a playback, edited details. Only the first is news for the server: Kodi
@@ -936,49 +947,131 @@ def on_resume_update(kodi_id, media, server):
     if media not in ("movie", "episode"):
         return
 
+    with _resume_lock:
+        _resume_pending[(kodi_id, media)] = server
+        _resume_state["last"] = monotonic()
+
+        if _resume_state["worker"] is None:
+            worker = threading.Thread(
+                target=_resume_worker, name="jellyfin-resume-reset"
+            )
+            worker.daemon = True
+            _resume_state["worker"] = worker
+            worker.start()
+
+
+def _resume_worker():
+    started = monotonic()
+
+    while True:
+        with _resume_lock:
+            wait = (
+                min(_resume_state["last"] + RESUME_QUIET, started + RESUME_WAIT)
+                - monotonic()
+            )
+            if wait <= 0:
+                batch = dict(_resume_pending)
+                _resume_pending.clear()
+                _resume_state["worker"] = None
+                break
+
+        sleep(wait)
+
+    servers = {}
+    for (kodi_id, media), server in batch.items():
+        servers.setdefault(id(server), (server, []))[1].append((kodi_id, media))
+
+    for server, items in servers.values():
+        try:
+            reset_resume_points(items, server)
+        except Exception:
+            LOG.exception(" [ update/resume ] %s items: the reset failed", len(items))
+
+
+def reset_resume_points(items, server):
+    """Send the resume points ITEMS [(kodi_id, media)] lost in Kodi to the server."""
     from .. import database
 
-    item = database.get_item(kodi_id, media)
-    if not item:
-        LOG.info(" [ update/resume ] %s %s: not a Jellyfin item", media, kodi_id)
-        return
+    reset = []
+    for kodi_id, media in items:
+        item = database.get_item(kodi_id, media)
+        if not item:
+            LOG.info(" [ update/resume ] %s %s: not a Jellyfin item", media, kodi_id)
+            continue
 
-    if played_lately(item[0]):
-        LOG.info(
-            " [ update/resume ] %s %s: played just now, left to the report",
-            media,
-            kodi_id,
-        )
-        return
+        if played_lately(item[0]):
+            LOG.info(
+                " [ update/resume ] %s %s: played just now, left to the report",
+                media,
+                kodi_id,
+            )
+            continue
 
-    seconds = kodi_resume(kodi_id, media)
-    if seconds != 0:
-        LOG.info(
-            " [ update/resume ] %s %s: Kodi's resume point %s", media, kodi_id, seconds
-        )
-        return
+        seconds = kodi_resume(kodi_id, media)
+        if seconds != 0:
+            LOG.info(
+                " [ update/resume ] %s %s: Kodi's resume point %s",
+                media,
+                kodi_id,
+                seconds,
+            )
+            continue
 
-    user_data = server.jellyfin.get_item(item[0]).get("UserData") or {}
-    if not user_data.get("PlaybackPositionTicks"):
-        LOG.info(
-            " [ update/resume ] %s %s: no resume point on the server", media, kodi_id
-        )
+        reset.append((kodi_id, media, item[0]))
+
+    if not reset:
         return
 
     try:
-        request = server.jellyfin.reset_resume(item[0], user_data.get("Played", False))
+        answer = server.jellyfin.get_items([x[2] for x in reset]) or {}
     except HTTPException as error:
         LOG.error(
-            " [ update/resume ] %s %s: the server refused the reset: %s",
-            media,
-            kodi_id,
+            " [ update/resume ] %s items: no user data from the server: %s",
+            len(reset),
             error.status,
         )
         return
 
-    LOG.info(
-        " [ update/resume ] %s %s: reset on the server, %s ok", media, kodi_id, request
-    )
+    user_data = {x.get("Id"): x.get("UserData") for x in answer.get("Items") or []}
+
+    for kodi_id, media, item_id in reset:
+        if item_id not in user_data:
+            LOG.error(
+                " [ update/resume ] %s %s: no user data from the server",
+                media,
+                kodi_id,
+            )
+            continue
+
+        data = user_data[item_id] or {}
+        if not data.get("PlaybackPositionTicks"):
+            LOG.info(
+                " [ update/resume ] %s %s: no resume point on the server",
+                media,
+                kodi_id,
+            )
+            continue
+
+        try:
+            request = server.jellyfin.reset_resume(item_id, data.get("Played", False))
+        except HTTPException as error:
+            LOG.error(
+                " [ update/resume ] %s %s: the server refused the reset: %s",
+                media,
+                kodi_id,
+                error.status,
+            )
+            continue
+        except Exception:
+            LOG.exception(" [ update/resume ] %s %s: the reset failed", media, kodi_id)
+            continue
+
+        LOG.info(
+            " [ update/resume ] %s %s: reset on the server, %s ok",
+            media,
+            kodi_id,
+            request,
+        )
 
 
 def on_play(data, server):

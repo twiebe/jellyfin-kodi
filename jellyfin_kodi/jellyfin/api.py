@@ -396,8 +396,11 @@ class API(object):
         then mark it played again (the server removes the resume point, the play count stays)
         or unplayed. Returns the request that did it."""
         try:
-            self._post(
-                "UserItems/%s/UserData" % item_id, json={"PlaybackPositionTicks": 0}
+            # A 500 raises too: the request returns None for it otherwise
+            self._http(
+                "POST",
+                "UserItems/%s/UserData" % item_id,
+                {"json": {"PlaybackPositionTicks": 0}, "raise_500": True},
             )
             return "POST UserItems/%s/UserData" % item_id
         except HTTPException as error:
@@ -408,7 +411,11 @@ class API(object):
                 item_id,
                 error.status,
             )
-        self.item_played(item_id, played)
+        self._http(
+            "POST" if played else "DELETE",
+            "Users/{UserId}/PlayedItems/%s" % item_id,
+            {"raise_500": True},
+        )
         return "%s PlayedItems/%s" % ("POST" if played else "DELETE", item_id)
 
     def get_sync_queue(self, date, filters=None):
