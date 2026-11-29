@@ -14,6 +14,8 @@ import xbmcaddon
 import xbmcvfs
 
 from ..helper import translate, playutils, api, window, settings, dialog
+from ..helper.own_playback import played_lately
+from ..helper.utils import JSONRPC
 from ..dialogs import resume
 from ..helper import LazyLogger
 from ..jellyfin import Jellyfin
@@ -875,16 +877,31 @@ class PlaylistWorker(threading.Thread):
 
 
 def on_update(data, server):
-    """Only for manually marking as watched/unwatched"""
+    """Send what the user changed in Kodi's library: the watched state (Mark as watched or
+    unwatched, data {"item": {...}, "playcount": n}) and a removed resume point (Reset resume
+    position, data {"id": n, "type": "movie"} without a play count)."""
     try:
-        kodi_id = data["item"]["id"]
-        media = data["item"]["type"]
-        playcount = int(data["playcount"])
-        LOG.info(" [ update/%s ] kodi_id: %s media: %s", playcount, kodi_id, media)
-    except (KeyError, TypeError):
+        item = data.get("item", data)
+        kodi_id = item["id"]
+        media = item["type"]
+    except (AttributeError, KeyError, TypeError):
         LOG.debug("Invalid playstate update")
 
         return
+
+    if "playcount" not in data:
+        on_resume_update(kodi_id, media, server)
+
+        return
+
+    try:
+        playcount = int(data["playcount"])
+    except (TypeError, ValueError):
+        LOG.debug("Invalid playstate update")
+
+        return
+
+    LOG.info(" [ update/%s ] kodi_id: %s media: %s", playcount, kodi_id, media)
 
     from .. import database
 
@@ -896,6 +913,47 @@ def on_update(data, server):
             server.jellyfin.item_played(item[0], playcount)
 
         window("jellyfin.skip.%s" % item[0], clear=True)
+
+
+def kodi_resume(kodi_id, media):
+    """Seconds of the resume point Kodi has for a movie or an episode, None if unknown."""
+    result = JSONRPC("VideoLibrary.Get%sDetails" % media.capitalize()).execute(
+        {media + "id": kodi_id, "properties": ["resume"]}
+    )
+    details = (result.get("result") or {}).get(media + "details")
+
+    return details["resume"]["position"] if details else None
+
+
+def on_resume_update(kodi_id, media, server):
+    """Kodi announces any change of an item without a play count: a removed resume point, its
+    own resume point after a playback, edited details. Only the first is news for the server: Kodi
+    has no resume point where the server still has one. The sync writes the server's resume
+    point into Kodi's database without an announcement, and right after our own playback the
+    server sets its resume point by the playback report (its rules differ from Kodi's).
+    """
+    if media not in ("movie", "episode"):
+        return
+
+    from .. import database
+
+    item = database.get_item(kodi_id, media)
+    if not item or played_lately(item[0]):
+        return
+
+    if kodi_resume(kodi_id, media) != 0:
+        return
+
+    ticks = (server.jellyfin.get_item(item[0]).get("UserData") or {}).get(
+        "PlaybackPositionTicks"
+    )
+    if not ticks:
+        return
+
+    LOG.info(
+        " [ update/resume ] kodi_id: %s media: %s, reset on the server", kodi_id, media
+    )
+    server.jellyfin.item_resume(item[0], 0)
 
 
 def on_play(data, server):

@@ -390,6 +390,13 @@ class API(object):
     def item_played(self, item_id, watched):
         return self.users("/PlayedItems/%s" % item_id, "POST" if watched else "DELETE")
 
+    def item_resume(self, item_id, ticks):
+        return self.users(
+            "/Items/%s/UserData" % item_id,
+            "POST",
+            json={"PlaybackPositionTicks": ticks},
+        )
+
     def get_sync_queue(self, date, filters=None):
         return self._get(
             "Jellyfin.Plugin.KodiSyncQueue/{UserId}/GetItems",
