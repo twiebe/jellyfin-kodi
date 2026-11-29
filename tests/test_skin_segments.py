@@ -52,7 +52,8 @@ RECORDED = {
     "StartIndex": 0,
 }
 ITEM_ID = "9d1f25abc44793dca0ff882455d669cc"
-PLAYING = "plugin://plugin.video.jellyfin/x/?id=%s&mode=play" % ITEM_ID
+# what getPlayingFile() names for an add-on path: the stream, not the plugin path
+PLAYING = "http://jellyfin:8096/Videos/%s/stream?static=true" % ITEM_ID
 
 
 @pytest.fixture
@@ -69,11 +70,7 @@ def home(monkeypatch):
             return properties.get(key, "")
 
     monkeypatch.setattr(segments_module, "window", fake_window)
-    monkeypatch.setattr(
-        segments_module.xbmc,
-        "getInfoLabel",
-        lambda label: PLAYING if label == "Player.FilenameAndPath" else "",
-    )
+    monkeypatch.setattr(segments_module, "event", lambda *args, **kwargs: None)
     return properties
 
 
@@ -87,7 +84,7 @@ def test_properties_of_a_recorded_answer(player):
 
     assert segments_module.skin_properties(ITEM_ID, segments, PLAYING) == {
         "jellyfin.segment.item": ITEM_ID,
-        "jellyfin.segment.file": PLAYING,
+        "jellyfin.segment.playing": PLAYING,
         "jellyfin.segment.recap.start": "0",
         "jellyfin.segment.recap.end": "45.25",
         "jellyfin.segment.intro.start": "45.5",
@@ -103,7 +100,7 @@ def test_properties_of_a_recorded_answer(player):
 def test_properties_without_segments_name_the_item_only():
     assert segments_module.skin_properties(ITEM_ID, None) == {
         "jellyfin.segment.item": ITEM_ID,
-        "jellyfin.segment.file": "",
+        "jellyfin.segment.playing": "",
     }
 
 
@@ -112,7 +109,7 @@ def test_properties_skip_invalid_segments():
 
     assert segments_module.skin_properties(ITEM_ID, segments) == {
         "jellyfin.segment.item": ITEM_ID,
-        "jellyfin.segment.file": "",
+        "jellyfin.segment.playing": "",
     }
 
 
@@ -136,10 +133,12 @@ def _all_off(monkeypatch):
 def test_segments_load_with_every_kind_off(monkeypatch, home, player):
     _all_off(monkeypatch)
 
-    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+    player._fetch_skip_segments(
+        {"Id": ITEM_ID, "File": PLAYING, "Server": _server(RECORDED)}
+    )
 
     assert home["jellyfin.segment.item"] == ITEM_ID
-    assert home["jellyfin.segment.file"] == PLAYING
+    assert home["jellyfin.segment.playing"] == PLAYING
     assert home["jellyfin.segment.intro.end"] == "135.5"
     assert home["jellyfin.segment.outro.start"] == "2458"
 
@@ -156,7 +155,9 @@ def test_no_segments_load_when_segments_are_off(monkeypatch, home, player):
 
 def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, player):
     _all_off(monkeypatch)
-    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+    player._fetch_skip_segments(
+        {"Id": ITEM_ID, "File": PLAYING, "Server": _server(RECORDED)}
+    )
     seen = {}
 
     def fetch(item_id):
@@ -166,15 +167,20 @@ def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, 
     server = Mock()
     server.jellyfin.get_media_segments.side_effect = fetch
 
-    player._fetch_skip_segments({"Id": "next", "Server": server})
+    player._fetch_skip_segments({"Id": "next", "File": PLAYING, "Server": server})
 
     assert seen == {}
-    assert home == {"jellyfin.segment.item": "next", "jellyfin.segment.file": PLAYING}
+    assert home == {
+        "jellyfin.segment.item": "next",
+        "jellyfin.segment.playing": PLAYING,
+    }
 
 
 def test_stop_drops_the_properties(monkeypatch, home, player):
     _all_off(monkeypatch)
-    player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
+    player._fetch_skip_segments(
+        {"Id": ITEM_ID, "File": PLAYING, "Server": _server(RECORDED)}
+    )
     player.played = {}
 
     player.stop_playback()
@@ -216,3 +222,15 @@ def test_skip_dialog_for_other_skins(monkeypatch):
     player._handle_skip_segment("Introduction", 10.0, 90.0, 2)
 
     player._show_skip_button.assert_called_once_with("Introduction", 10.0, 90.0)
+
+
+def test_the_skin_hears_when_the_segments_are_set(monkeypatch, home):
+    sent = []
+    monkeypatch.setattr(
+        segments_module, "event", lambda method, *a, **k: sent.append(method)
+    )
+
+    segments_module.set_skin_properties(ITEM_ID, None, PLAYING)
+
+    assert sent == ["segments"]
+    assert home["jellyfin.segment.playing"] == PLAYING

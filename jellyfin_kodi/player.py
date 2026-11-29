@@ -628,7 +628,8 @@ class Player(xbmc.Player):
             LOG.info("Loaded media segments for %s: %s", item_id, list(segments.keys()))
 
         # Also without segments: the skin sees that the item has none
-        set_skin_properties(item_id, segments)
+        playing = item.get("File") or self.get_playing_file() or ""
+        set_skin_properties(item_id, segments, playing)
 
     def _convert_media_segments(self, response):
         if not response or "Items" not in response:
