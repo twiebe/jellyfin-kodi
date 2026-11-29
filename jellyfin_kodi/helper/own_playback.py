@@ -20,6 +20,14 @@ def note_own_playback(item_id):
     window("jellyfin_own_playback.json", {"Id": item_id, "Time": time.time()})
 
 
+def played_lately(item_id):
+    """True if we played ITEM_ID, or stopped it, less than ECHO_SECONDS ago."""
+    own = window("jellyfin_own_playback.json")
+    return (
+        bool(own) and own["Id"] == item_id and time.time() - own["Time"] <= ECHO_SECONDS
+    )
+
+
 def is_own_echo(data, kodi_state):
     """DATA is the UserDataChanged list. KODI_STATE(item id) returns Kodi's (watched, has a resume
     point) of the item, or None if it does not know."""

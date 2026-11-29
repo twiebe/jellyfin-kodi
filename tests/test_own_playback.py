@@ -91,3 +91,16 @@ def test_the_refresh_keeps_a_scan_once_asked_for():
     library.enable_pending_refresh()
     library.enable_pending_refresh(scan=False)
     assert library.pending_scan
+
+
+def test_played_lately_is_the_noted_item_within_the_echo_time(monkeypatch):
+    _noted(monkeypatch)
+    assert own_playback.played_lately("own")
+    assert not own_playback.played_lately("other")
+    _noted(monkeypatch, age=own_playback.ECHO_SECONDS + 1)
+    assert not own_playback.played_lately("own")
+
+
+def test_nothing_played_lately_without_a_note(monkeypatch):
+    monkeypatch.setattr(own_playback, "window", lambda key: None)
+    assert not own_playback.played_lately("own")
