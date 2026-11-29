@@ -81,22 +81,24 @@ def test_properties_of_a_recorded_answer(player):
     segments = player._convert_media_segments(RECORDED)
 
     assert segments_module.skin_properties(ITEM_ID, segments) == {
-        "jellyfin.segment.item": ITEM_ID,
-        "jellyfin.segment.recap.start": "0",
-        "jellyfin.segment.recap.end": "45.25",
-        "jellyfin.segment.intro.start": "45.5",
-        "jellyfin.segment.intro.end": "135.5",
+        "segments.provider": "plugin.video.jellyfin",
+        "segments.item": ITEM_ID,
+        "segments.recap.start": "0",
+        "segments.recap.end": "45.25",
+        "segments.intro.start": "45.5",
+        "segments.intro.end": "135.5",
         # the first of two
-        "jellyfin.segment.commercial.start": "600",
-        "jellyfin.segment.commercial.end": "630",
-        "jellyfin.segment.outro.start": "2458",
-        "jellyfin.segment.outro.end": "2520",
+        "segments.commercial.start": "600",
+        "segments.commercial.end": "630",
+        "segments.outro.start": "2458",
+        "segments.outro.end": "2520",
     }
 
 
 def test_properties_without_segments_name_the_item_only():
     assert segments_module.skin_properties(ITEM_ID, None) == {
-        "jellyfin.segment.item": ITEM_ID,
+        "segments.provider": "plugin.video.jellyfin",
+        "segments.item": ITEM_ID,
     }
 
 
@@ -104,7 +106,8 @@ def test_properties_skip_invalid_segments():
     segments = {"a": {"Type": "Introduction", "Start": 20.0, "End": 10.0}}
 
     assert segments_module.skin_properties(ITEM_ID, segments) == {
-        "jellyfin.segment.item": ITEM_ID,
+        "segments.provider": "plugin.video.jellyfin",
+        "segments.item": ITEM_ID,
     }
 
 
@@ -130,9 +133,9 @@ def test_segments_load_with_every_kind_off(monkeypatch, home, player):
 
     player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
 
-    assert home["jellyfin.segment.item"] == ITEM_ID
-    assert home["jellyfin.segment.intro.end"] == "135.5"
-    assert home["jellyfin.segment.outro.start"] == "2458"
+    assert home["segments.item"] == ITEM_ID
+    assert home["segments.intro.end"] == "135.5"
+    assert home["segments.outro.start"] == "2458"
 
 
 def test_no_segments_load_when_segments_are_off(monkeypatch, home, player):
@@ -161,7 +164,8 @@ def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, 
 
     assert seen == {}
     assert home == {
-        "jellyfin.segment.item": "next",
+        "segments.provider": "plugin.video.jellyfin",
+        "segments.item": "next",
     }
 
 
@@ -180,7 +184,7 @@ def test_skin_handles_segments_only_while_it_is_active(monkeypatch, home):
 
     assert not segments_module.skin_handles_segments()
 
-    home["jellyfin.segments.skin"] = "skin.nightcity"
+    home["segments.skin"] = "skin.nightcity"
     assert segments_module.skin_handles_segments()
 
     monkeypatch.setattr(segments_module.xbmc, "getSkinDir", lambda: "skin.estuary")
@@ -220,4 +224,4 @@ def test_the_skin_hears_when_the_segments_are_set(monkeypatch, home):
     segments_module.set_skin_properties(ITEM_ID, None)
 
     assert sent == ["segments"]
-    assert home["jellyfin.segment.item"] == ITEM_ID
+    assert home["segments.item"] == ITEM_ID

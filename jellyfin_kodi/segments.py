@@ -16,13 +16,15 @@ SEGMENT_TYPES_MAP = {
 
 
 # The segments of the playing item as Home window properties, for a skin that
-# shows its own skip buttons: jellyfin.segment.<kind>.start and .end in seconds,
-# the first segment of each kind, and jellyfin.segment.item, the item they
-# belong to. Once they are set the add-on sends
+# shows its own skip buttons (the interface is written down in Nightcity's
+# docs/segments.md): segments.<kind>.start and .end in seconds, the first
+# segment of each kind, segments.item, the item they belong to, and
+# segments.provider, this add-on. Once they are set the add-on sends
 # NotifyAll(plugin.video.jellyfin, segments): a skin takes them then, so it
 # never reads the segments of the item before as those of the item now
 # playing. They are cleared when the item ends or the next one starts.
-SKIN_PROPERTY = "jellyfin.segment"
+SKIN_PROPERTY = "segments"
+PROVIDER = "plugin.video.jellyfin"
 SKIN_KINDS = {
     "Introduction": "intro",
     "Recap": "recap",
@@ -32,7 +34,7 @@ SKIN_KINDS = {
 }
 # A skin that shows the skip buttons itself sets this Home window property to
 # its add-on id; while that skin is active the add-on shows no skip dialog.
-SKIN_HANDLES = "jellyfin.segments.skin"
+SKIN_HANDLES = "segments.skin"
 
 
 def _seconds(value):
@@ -42,7 +44,10 @@ def _seconds(value):
 def skin_properties(item_id, segments):
     """The Home window properties for SEGMENTS (as _convert_media_segments
     returns them) of ITEM_ID: the first segment of each kind."""
-    properties = {SKIN_PROPERTY + ".item": item_id}
+    properties = {
+        SKIN_PROPERTY + ".provider": PROVIDER,
+        SKIN_PROPERTY + ".item": item_id,
+    }
     first = {}
 
     for segment in (segments or {}).values():
@@ -80,6 +85,7 @@ def set_skin_properties(item_id, segments):
 
 
 def clear_skin_properties():
+    window(SKIN_PROPERTY + ".provider", clear=True)
     window(SKIN_PROPERTY + ".item", clear=True)
 
     for kind in SKIN_KINDS.values():
