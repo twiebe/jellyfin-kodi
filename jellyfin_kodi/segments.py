@@ -18,7 +18,10 @@ SEGMENT_TYPES_MAP = {
 # The segments of the playing item as Home window properties, for a skin that
 # shows its own skip buttons: jellyfin.segment.<kind>.start and .end in seconds,
 # the first segment of each kind, and jellyfin.segment.item, the item they
-# belong to. They are cleared when the item ends or the next one starts.
+# belong to, and jellyfin.segment.file, the playing file as the skin sees it
+# (Player.FilenameAndPath): a skin compares it to tell stale properties of the
+# item before from the item now playing. They are cleared when the item ends
+# or the next one starts.
 SKIN_PROPERTY = "jellyfin.segment"
 SKIN_KINDS = {
     "Introduction": "intro",
@@ -36,10 +39,10 @@ def _seconds(value):
     return "{:.3f}".format(value).rstrip("0").rstrip(".")
 
 
-def skin_properties(item_id, segments):
+def skin_properties(item_id, segments, file=""):
     """The Home window properties for SEGMENTS (as _convert_media_segments
-    returns them) of ITEM_ID: the first segment of each kind."""
-    properties = {SKIN_PROPERTY + ".item": item_id}
+    returns them) of ITEM_ID playing as FILE: the first segment of each kind."""
+    properties = {SKIN_PROPERTY + ".item": item_id, SKIN_PROPERTY + ".file": file}
     first = {}
 
     for segment in (segments or {}).values():
@@ -61,13 +64,15 @@ def skin_properties(item_id, segments):
 
 def set_skin_properties(item_id, segments):
     clear_skin_properties()
+    file = xbmc.getInfoLabel("Player.FilenameAndPath")
 
-    for key, value in skin_properties(item_id, segments).items():
+    for key, value in skin_properties(item_id, segments, file).items():
         window(key, value)
 
 
 def clear_skin_properties():
     window(SKIN_PROPERTY + ".item", clear=True)
+    window(SKIN_PROPERTY + ".file", clear=True)
 
     for kind in SKIN_KINDS.values():
         window("%s.%s.start" % (SKIN_PROPERTY, kind), clear=True)

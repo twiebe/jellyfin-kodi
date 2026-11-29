@@ -816,6 +816,8 @@ class Player(xbmc.Player):
             LOG.info("Skipped to %.1f", seek_time)
 
     def _skip_to_end(self, runtime):
+        # The next item opens a while later: no skip button of this one meanwhile
+        clear_skin_properties()
         current_file = self.get_playing_file()
 
         if self.is_playing_file(current_file):

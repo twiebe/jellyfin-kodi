@@ -26,12 +26,16 @@ def _skipping_player(monkeypatch, position, size):
 
 def test_skip_to_the_end_plays_the_next_item(monkeypatch):
     player = _skipping_player(monkeypatch, 0, 2)
+    cleared = Mock()
+    monkeypatch.setattr(player_module, "clear_skin_properties", cleared)
 
     player._skip_to(2519.5, 2520.0)
 
     player.playnext.assert_called_once_with()
     player.seekTime.assert_not_called()
     player.stop.assert_not_called()
+    # the skin hides the skip button at once, not when the next item starts
+    cleared.assert_called_once_with()
 
 
 def test_skip_to_the_end_of_the_last_item_stops(monkeypatch):

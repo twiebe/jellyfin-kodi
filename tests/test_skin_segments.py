@@ -52,6 +52,7 @@ RECORDED = {
     "StartIndex": 0,
 }
 ITEM_ID = "9d1f25abc44793dca0ff882455d669cc"
+PLAYING = "plugin://plugin.video.jellyfin/x/?id=%s&mode=play" % ITEM_ID
 
 
 @pytest.fixture
@@ -68,6 +69,11 @@ def home(monkeypatch):
             return properties.get(key, "")
 
     monkeypatch.setattr(segments_module, "window", fake_window)
+    monkeypatch.setattr(
+        segments_module.xbmc,
+        "getInfoLabel",
+        lambda label: PLAYING if label == "Player.FilenameAndPath" else "",
+    )
     return properties
 
 
@@ -79,8 +85,9 @@ def player():
 def test_properties_of_a_recorded_answer(player):
     segments = player._convert_media_segments(RECORDED)
 
-    assert segments_module.skin_properties(ITEM_ID, segments) == {
+    assert segments_module.skin_properties(ITEM_ID, segments, PLAYING) == {
         "jellyfin.segment.item": ITEM_ID,
+        "jellyfin.segment.file": PLAYING,
         "jellyfin.segment.recap.start": "0",
         "jellyfin.segment.recap.end": "45.25",
         "jellyfin.segment.intro.start": "45.5",
@@ -95,7 +102,8 @@ def test_properties_of_a_recorded_answer(player):
 
 def test_properties_without_segments_name_the_item_only():
     assert segments_module.skin_properties(ITEM_ID, None) == {
-        "jellyfin.segment.item": ITEM_ID
+        "jellyfin.segment.item": ITEM_ID,
+        "jellyfin.segment.file": "",
     }
 
 
@@ -103,7 +111,8 @@ def test_properties_skip_invalid_segments():
     segments = {"a": {"Type": "Introduction", "Start": 20.0, "End": 10.0}}
 
     assert segments_module.skin_properties(ITEM_ID, segments) == {
-        "jellyfin.segment.item": ITEM_ID
+        "jellyfin.segment.item": ITEM_ID,
+        "jellyfin.segment.file": "",
     }
 
 
@@ -130,6 +139,7 @@ def test_segments_load_with_every_kind_off(monkeypatch, home, player):
     player._fetch_skip_segments({"Id": ITEM_ID, "Server": _server(RECORDED)})
 
     assert home["jellyfin.segment.item"] == ITEM_ID
+    assert home["jellyfin.segment.file"] == PLAYING
     assert home["jellyfin.segment.intro.end"] == "135.5"
     assert home["jellyfin.segment.outro.start"] == "2458"
 
@@ -159,7 +169,7 @@ def test_the_next_item_drops_the_properties_before_its_fetch(monkeypatch, home, 
     player._fetch_skip_segments({"Id": "next", "Server": server})
 
     assert seen == {}
-    assert home == {"jellyfin.segment.item": "next"}
+    assert home == {"jellyfin.segment.item": "next", "jellyfin.segment.file": PLAYING}
 
 
 def test_stop_drops_the_properties(monkeypatch, home, player):
